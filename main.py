@@ -14,9 +14,14 @@
 #   streamlit run app.py
 # ============================================================
 
+import os                       # 파일 경로 처리
 import streamlit as st          # 웹앱 UI 제작
 import pandas as pd             # 데이터 처리
 import plotly.express as px     # 그래프 시각화
+
+# 현재 스크립트(main.py)가 위치한 폴더를 기준으로 데이터 파일 경로를 고정
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_PATH = os.path.join(BASE_DIR, "data.csv")
 
 
 # ------------------------------------------------------------
@@ -38,6 +43,9 @@ WHO_STANDARD = {
     "초미세먼지농도(㎍/㎥)": {"연평균": 5, "일평균": 15},
 }
 
+SEASON_ORDER = ["봄", "여름", "가을", "겨울"]
+SEASON_COLOR = {"봄": "#7CB342", "여름": "#29B6F6", "가을": "#FB8C00", "겨울": "#5C6BC0"}
+
 POLLUTANT_INFO = {
     "미세먼지농도(㎍/㎥)": "미세먼지 (PM10)",
     "초미세먼지농도(㎍/㎥)": "초미세먼지 (PM2.5)",
@@ -53,11 +61,19 @@ POLLUTANT_INFO = {
 # ------------------------------------------------------------
 @st.cache_data
 def load_data():
-    df = pd.read_csv("data.csv", encoding="utf-8-sig")
+    df = pd.read_csv(DATA_PATH, encoding="utf-8-sig")
     df["측정일시"] = pd.to_datetime(df["측정일시"], format="%Y%m%d")
     df["월"] = df["측정일시"].dt.month
     # 자치구(행정동) 데이터만 추림 (도로변/배경 측정소는 별도 표기용으로 남겨둠)
     df["구분"] = df["측정소명"].apply(lambda x: "자치구" if x.endswith("구") else "기타 측정소")
+    # 계절 구분 (한국 기준: 봄 3~5월, 여름 6~8월, 가을 9~11월, 겨울 12,1,2월)
+    season_map = {
+        12: "겨울", 1: "겨울", 2: "겨울",
+        3: "봄", 4: "봄", 5: "봄",
+        6: "여름", 7: "여름", 8: "여름",
+        9: "가을", 10: "가을", 11: "가을",
+    }
+    df["계절"] = df["월"].map(season_map)
     return df
 
 
@@ -172,6 +188,66 @@ if target in WHO_STANDARD:
 
 st.plotly_chart(fig_month, use_container_width=True)
 st.caption("겨울철(11~3월)에 미세먼지·초미세먼지 농도가 뚜렷하게 높아지는 경향을 확인할 수 있어요.")
+
+
+# ------------------------------------------------------------
+# 5-1. 계절별 비교
+# ------------------------------------------------------------
+st.subheader(f"🍃☀️🍂❄️ 계절별 {POLLUTANT_INFO[target]} 비교")
+
+season_col1, season_col2 = st.columns(2)
+
+# (1) 계절별 서울 평균 막대그래프
+season_avg = (
+    gu_df.groupby("계절", as_index=False)[target]
+    .mean()
+    .assign(계절=lambda d: pd.Categorical(d["계절"], categories=SEASON_ORDER, ordered=True))
+    .sort_values("계절")
+)
+fig_season_bar = px.bar(
+    season_avg,
+    x="계절",
+    y=target,
+    color="계절",
+    color_discrete_map=SEASON_COLOR,
+    text_auto=".1f",
+    labels={target: f"{POLLUTANT_INFO[target]} ({unit})", "계절": "계절"},
+)
+fig_season_bar.update_layout(showlegend=False)
+season_col1.plotly_chart(fig_season_bar, use_container_width=True)
+
+# (2) 계절별 분포(박스플롯) - 계절 안에서도 편차가 큰지 확인
+fig_season_box = px.box(
+    gu_df.assign(계절=lambda d: pd.Categorical(d["계절"], categories=SEASON_ORDER, ordered=True)),
+    x="계절",
+    y=target,
+    color="계절",
+    color_discrete_map=SEASON_COLOR,
+    labels={target: f"{POLLUTANT_INFO[target]} ({unit})", "계절": "계절"},
+)
+fig_season_box.update_layout(showlegend=False)
+season_col2.plotly_chart(fig_season_box, use_container_width=True)
+
+worst_season = season_avg.loc[season_avg[target].idxmax(), "계절"]
+best_season = season_avg.loc[season_avg[target].idxmin(), "계절"]
+st.caption(
+    f"2023년 서울 전체 기준, **{worst_season}**이 {POLLUTANT_INFO[target]} 평균 농도가 가장 높았고, "
+    f"**{best_season}**이 가장 낮았어요. 왼쪽은 계절별 평균값, 오른쪽은 계절 안에서의 일별 편차(분포)를 보여줘요."
+)
+
+# (3) 자치구 x 계절 히트맵 - 어느 구가 어느 계절에 특히 심한지 한눈에 보기
+season_gu_pivot = gu_df.pivot_table(
+    index="측정소명", columns="계절", values=target, aggfunc="mean"
+)[SEASON_ORDER]
+fig_heatmap = px.imshow(
+    season_gu_pivot,
+    color_continuous_scale="Reds",
+    labels=dict(x="계절", y="자치구", color=f"{POLLUTANT_INFO[target]} ({unit})"),
+    aspect="auto",
+)
+fig_heatmap.update_layout(height=650)
+st.plotly_chart(fig_heatmap, use_container_width=True)
+st.caption("색이 진할수록 해당 자치구·계절의 평균 농도가 높다는 뜻이에요.")
 
 
 # ------------------------------------------------------------
